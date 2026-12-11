@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.0.5
+// @version      1.1.0
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -38,10 +38,10 @@
   };
   const state = {
     headers: {}, queue: [], active: new Map(), jobs: new Map(), cache: new Map(), observed: new WeakSet(),
-    versions: new WeakMap(), scanQueued: false, scanRoots: new Set(), cooldownUntil: 0,
+    versions: new WeakMap(), signatures: new WeakMap(), retries: new WeakMap(), scanQueued: false, scanRoots: new Set(), cooldownUntil: 0,
   };
 
-  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 200));
+  const idle = window.requestIdleCallback ? (fn) => window.requestIdleCallback(fn, { timeout: 500 }) : (fn) => setTimeout(fn, 200);
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function targetLang() {
@@ -78,7 +78,7 @@
     const list = headers instanceof Headers ? [...headers.entries()] : Array.isArray(headers) ? headers : Object.entries(headers);
     for (const [rawName, rawValue] of list) {
       const name = String(rawName).toLowerCase();
-      if (['authorization', 'x-csrf-token', 'x-client-transaction-id', 'x-twitter-active-user', 'x-twitter-auth-type'].includes(name) && rawValue) {
+      if (['authorization', 'x-csrf-token', 'x-twitter-active-user', 'x-twitter-auth-type'].includes(name) && rawValue) {
         state.headers[name] = String(rawValue);
       }
     }
@@ -110,10 +110,13 @@
   };
 
   function tweetIdFor(textNode) {
-    if (textNode.dataset.xGrokTweetId) return textNode.dataset.xGrokTweetId;
     const article = textNode.closest('article');
-    const match = article?.querySelector('time')?.closest('a[href*="/status/"]')?.getAttribute('href')?.match(/\/status\/(\d+)/)
-      || article?.querySelector('a[href*="/status/"]')?.getAttribute('href')?.match(/\/status\/(\d+)/);
+    // Quoted posts live in a nested link card with their own status link;
+    // the article's first status link belongs to the outer post.
+    const card = textNode.closest('[role="link"]');
+    const scope = card && article && card !== article && article.contains(card) ? card : article;
+    const match = scope?.querySelector('time')?.closest('a[href*="/status/"]')?.getAttribute('href')?.match(/\/status\/(\d+)/)
+      || scope?.querySelector('a[href*="/status/"]')?.getAttribute('href')?.match(/\/status\/(\d+)/);
     if (match) return (textNode.dataset.xGrokTweetId = match[1]);
     // Last-resort compatibility path; X changes this private React shape often.
     for (let node = textNode, depth = 0; node && depth++ < 8; node = node.parentElement) {
@@ -168,13 +171,13 @@
     const cacheId = `${targetLang()}:${id}`;
     const cached = state.cache.get(cacheId);
     if (cached && cached.at > Date.now() - SETTINGS.cacheTtlMs) return cached.text;
-    const headers = {
-      authorization: state.headers.authorization || `Bearer ${decodeURIComponent(FALLBACK_BEARER)}`,
-      'content-type': 'text/plain;charset=UTF-8', 'x-csrf-token': state.headers['x-csrf-token'] || csrfCookie(),
-      'x-twitter-active-user': 'yes', 'x-twitter-client-language': targetLang(),
-      ...state.headers,
-    };
     for (let attempt = 0; attempt < 3; attempt++) {
+      const headers = {
+        authorization: state.headers.authorization || `Bearer ${decodeURIComponent(FALLBACK_BEARER)}`,
+        'content-type': 'text/plain;charset=UTF-8', 'x-csrf-token': state.headers['x-csrf-token'] || csrfCookie(),
+        'x-twitter-active-user': 'yes', 'x-twitter-client-language': targetLang(),
+        ...state.headers,
+      };
       const response = await fetch(API_URL, { method: 'POST', credentials: 'include', headers, signal,
         body: JSON.stringify({ content_type: 'POST', id, dst_lang: targetLang() }) });
       const raw = await response.text();
@@ -183,7 +186,9 @@
         if (text) { state.cache.set(cacheId, { text, at: Date.now() }); saveCache(); return text; }
       }
       if (response.status === 429) state.cooldownUntil = Math.max(state.cooldownUntil, Date.now() + 5_000 + Math.floor(Math.random() * 2_000));
-      if (![429, 500, 502, 503, 504].includes(response.status) || attempt === 2) throw new Error(`X translation HTTP ${response.status}`);
+      // Captured headers go stale (csrf rotation etc.); drop them and retry once with the fallback set.
+      if ([401, 403].includes(response.status)) state.headers = {};
+      if (![401, 403, 429, 500, 502, 503, 504].includes(response.status) || attempt === 2) throw new Error(`X translation HTTP ${response.status}`);
       await sleep((600 * 2 ** attempt) + Math.floor(Math.random() * 350));
     }
   }
@@ -218,7 +223,14 @@
       translate(job.id, job.controller.signal).then((text) => {
         if (!job.cancelled) for (const node of job.nodes) if (node.isConnected) { render(node, text); node.dataset.xGrokState = 'done'; }
       }).catch((error) => {
-        if (!job.cancelled && error.name !== 'AbortError') for (const node of job.nodes) if (node.isConnected) node.dataset.xGrokState = 'error';
+        if (job.cancelled || error.name === 'AbortError') return;
+        for (const node of job.nodes) {
+          if (!node.isConnected) continue;
+          node.dataset.xGrokState = 'error';
+          const tries = (state.retries.get(node) || 0) + 1;
+          state.retries.set(node, tries);
+          if (tries <= 3) setTimeout(() => { if (node.isConnected) { delete node.dataset.xGrokState; check(node); } }, 2_000 * tries);
+        }
       }).finally(() => {
         for (const stop of job.stopLoading.values()) stop();
         state.active.delete(job.id); state.jobs.delete(job.id); pump();
@@ -227,9 +239,9 @@
   }
 
   function enqueue(node) {
-    if (!shouldTranslate(node)) { node.dataset.xGrokState = 'skip'; return; }
+    if (!shouldTranslate(node)) return;
     const id = tweetIdFor(node);
-    if (!id) { node.dataset.xGrokState = 'skip'; return; }
+    if (!id) return;
     node.dataset.xGrokState = 'pending';
     let job = state.jobs.get(id);
     if (job) {
@@ -239,16 +251,15 @@
     state.jobs.set(id, job); state.queue.push(job); pump();
   }
 
+  const NATIVE_TRANSLATE_LABELS = new Set([
+    ...Object.values(UI_LABELS).map((labels) => labels.translate),
+    'Translate post', '翻譯貼文', '翻译帖子', '投稿を翻訳', '게시물 번역하기', '게시물 번역',
+  ]);
   function nativeTranslateButton(article) {
-    const translations = new Set([...Object.values(UI_LABELS).map((labels) => labels.translate), 'Translate post']);
-    const buttons = [...article.querySelectorAll('button[aria-label], [role="button"][aria-label]')];
-    const known = buttons.find((button) => translations.has((button.getAttribute('aria-label') || '').trim()));
-    if (known) return known;
-    const text = article.querySelector('[data-testid="tweetText"]');
-    return buttons.find((button) => {
-      const control = button.parentElement;
-      return control?.querySelector('svg') && control.parentElement === text?.parentElement;
-    });
+    if (!article) return null;
+    return [...article.querySelectorAll('button, [role="button"]')].find((button) =>
+      NATIVE_TRANSLATE_LABELS.has((button.getAttribute('aria-label') || '').trim())
+      || NATIVE_TRANSLATE_LABELS.has((button.textContent || '').trim())) || null;
   }
 
   function addPostToggle(node) {
@@ -271,11 +282,53 @@
   }
 
   function forceNativeThenFallback(node) {
-    if (!shouldTranslate(node)) { node.dataset.xGrokState = 'skip'; return; }
-    const button = nativeTranslateButton(node.closest('article'));
+    if (!shouldTranslate(node)) return;
+    const article = node.closest('article');
+    const button = nativeTranslateButton(article);
     if (!button) return enqueue(node);
     node.dataset.xGrokState = 'native';
-    button.click(); // When X supplies its own control, leave that control and its result entirely to X.
+    const before = node.textContent || '';
+    button.click(); // Prefer X's own control, but verify it worked — a dead click must not strand the post.
+    setTimeout(() => {
+      if (!node.isConnected || node.dataset.xGrokState !== 'native') return;
+      const worked = hasNativeTranslation(article) || (node.textContent || '') !== before
+        || (node.lang || '').toLowerCase().startsWith(targetLang().split('-')[0].toLowerCase());
+      if (worked) { node.dataset.xGrokState = 'done'; state.signatures.set(node, { id: tweetIdFor(node), text: node.textContent || '' }); }
+      else { delete node.dataset.xGrokState; enqueue(node); }
+    }, 2_500);
+  }
+
+  function resetNode(node) {
+    delete node.dataset.xGrokState;
+    state.versions.delete(node); state.retries.delete(node);
+    node.parentElement?.querySelector(':scope > [data-x-grok-toggle]')?.remove();
+    wrapperFor(node)?.remove();
+  }
+
+  function isNearViewport(node) {
+    const rect = node.getBoundingClientRect();
+    return rect.bottom > -200 && rect.top < window.innerHeight + 200;
+  }
+
+  // Single entry point, safe to call repeatedly: handles React node recycling
+  // (same DOM node reused for a different post after SPA navigation into a
+  // detail view), React restoring the original text, and lost toggles.
+  function check(node) {
+    if (!node.isConnected) return;
+    const text = node.textContent || '';
+    const version = state.versions.get(node);
+    if (version && (text === version.translated || text === version.original)) {
+      if (!version.showingOriginal && text === version.original && node.dataset.xGrokState === 'done') render(node, version.translated);
+      else addPostToggle(node);
+      return;
+    }
+    const id = tweetIdFor(node);
+    const signature = state.signatures.get(node);
+    if (signature && (signature.id !== id || signature.text !== text)
+        && node.dataset.xGrokState && node.dataset.xGrokState !== 'pending') resetNode(node);
+    state.signatures.set(node, { id, text });
+    if (node.dataset.xGrokState || !isNearViewport(node)) return;
+    forceNativeThenFallback(node);
   }
 
   function cancel(node) {
@@ -292,12 +345,12 @@
   }
 
   const visible = new IntersectionObserver((entries) => entries.forEach((entry) => {
-    if (entry.isIntersecting) forceNativeThenFallback(entry.target); else cancel(entry.target);
-  }), { rootMargin: '120px 0px' });
+    if (entry.isIntersecting) check(entry.target); else cancel(entry.target);
+  }), { rootMargin: '200px 0px' });
 
   function observe(node) {
-    if (state.observed.has(node)) return;
-    state.observed.add(node); visible.observe(node);
+    if (!state.observed.has(node)) { state.observed.add(node); visible.observe(node); }
+    check(node);
   }
 
   function scan(root) {
@@ -318,19 +371,22 @@
 
   function start() {
     loadCache(); scan(document);
-    const main = document.querySelector('main') || document.body;
-    new MutationObserver((mutations) => mutations.forEach((mutation) => mutation.addedNodes.forEach((node) => {
-      if (node.nodeType === Node.ELEMENT_NODE) queueScan(node);
-    }))).observe(main, { childList: true, subtree: true });
+    new MutationObserver((mutations) => mutations.forEach((mutation) => {
+      if (mutation.type === 'characterData') {
+        const host = mutation.target.parentElement?.closest('article') || mutation.target.parentElement;
+        if (host) queueScan(host);
+        return;
+      }
+      mutation.addedNodes.forEach((node) => { if (node.nodeType === Node.ELEMENT_NODE) queueScan(node); });
+    })).observe(document.body, { childList: true, subtree: true, characterData: true });
+    // Safety net for SPA route changes and missed mutations (detail-view replies).
+    setInterval(() => { if (document.visibilityState === 'visible') scan(document); }, 3_000);
   document.addEventListener('click', (event) => {
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
       if (!article) return;
       setTimeout(() => article.querySelectorAll('[data-testid="tweetText"]').forEach((node) => {
-        state.versions.delete(node);
-        node.parentElement?.querySelector(':scope > [data-x-grok-toggle]')?.remove();
-        delete node.dataset.xGrokState;
-        forceNativeThenFallback(node);
+        resetNode(node); state.signatures.delete(node); check(node);
       }), 300);
     });
   }
