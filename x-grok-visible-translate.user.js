@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.2.6
+// @version      1.2.7
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -113,7 +113,7 @@
   }
 
   function hasNativeTranslation(article) {
-    const originals = new Set(Object.values(UI_LABELS).map((labels) => labels.original));
+    const originals = new Set(Object.values(UI_LABELS).flatMap((labels) => [labels.original, labels.translate]));
     return [...(article?.querySelectorAll('button, [role="button"], span') || [])].some((node) => originals.has((node.getAttribute('aria-label') || node.textContent || '').trim()));
   }
 
@@ -261,8 +261,10 @@
     state.jobs.set(id, job); state.queue.push(job); pump();
   }
 
+  // Only the "translate this post" action. "Show translation" appears after
+  // the user clicks Show original on a native-translated post; clicking it
+  // would bounce the post straight back to the translation.
   const NATIVE_TRANSLATE_LABELS = new Set([
-    ...Object.values(UI_LABELS).map((labels) => labels.translate),
     'Translate post', '翻譯貼文', '翻译帖子', '投稿を翻訳', '게시물 번역하기', '게시물 번역',
   ]);
   function nativeTranslateButton(article) {
@@ -407,7 +409,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.6';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.7';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
@@ -423,7 +425,7 @@
     badge.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:99999;background:#111;color:#0f0;font:11px monospace;padding:4px 6px;border-radius:4px;pointer-events:none;opacity:.85';
     document.body.append(badge);
     setInterval(() => { const d = state.debug;
-      badge.textContent = `xgt1.2.6 seen${d.seen} chk${d.chk||0} why${d.why||'-'} q${d.queued} done${d.done} nat${document.querySelectorAll('[data-x-grok-native]').length} art${document.querySelectorAll('article').length} lang${document.querySelectorAll('article div[lang]').length} vis${document.visibilityState}`; }, 1000);
+      badge.textContent = `xgt1.2.7 seen${d.seen} chk${d.chk||0} why${d.why||'-'} q${d.queued} done${d.done} nat${document.querySelectorAll('[data-x-grok-native]').length} art${document.querySelectorAll('article').length} lang${document.querySelectorAll('article div[lang]').length} vis${document.visibilityState}`; }, 1000);
   document.addEventListener('click', (event) => {
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
