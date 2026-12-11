@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.2.1
+// @version      1.2.2
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -304,10 +304,13 @@
     const button = document.createElement('button');
     button.type = 'button'; button.setAttribute('aria-label', uiLabels().original); button.textContent = uiLabels().original;
     Object.assign(button.style, { border: '0', padding: '0', background: 'transparent', color: 'rgb(29, 155, 240)', cursor: 'pointer', font: 'inherit' });
-    button.onclick = () => {
+    button.onclick = (event) => {
+      event.preventDefault(); event.stopPropagation();
       const version = state.versions.get(node);
       if (!version) return;
       version.showingOriginal = !version.showingOriginal;
+      if (version.showingOriginal) node.dataset.xGrokShowingOriginal = '1';
+      else delete node.dataset.xGrokShowingOriginal;
       node.replaceChildren(document.createTextNode(version.showingOriginal ? version.original : version.translated));
       node.lang = version.showingOriginal ? version.originalLang : targetLang();
       const label = version.showingOriginal ? uiLabels().translate : uiLabels().original;
@@ -334,7 +337,7 @@
   }
 
   function resetNode(node) {
-    delete node.dataset.xGrokState;
+    delete node.dataset.xGrokState; delete node.dataset.xGrokShowingOriginal;
     state.versions.delete(node); state.retries.delete(node);
     node.parentElement?.querySelector(':scope > [data-x-grok-toggle]')?.remove();
     wrapperFor(node)?.remove();
@@ -353,7 +356,7 @@
     const text = node.textContent || '';
     const version = state.versions.get(node);
     if (version && (text === version.translated || text === version.original)) {
-      if (!version.showingOriginal && text === version.original && node.dataset.xGrokState === 'done') render(node, version.translated);
+      if (!version.showingOriginal && !node.dataset.xGrokShowingOriginal && text === version.original && node.dataset.xGrokState === 'done') render(node, version.translated);
       else addPostToggle(node);
       return;
     }
@@ -413,7 +416,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.1';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.2';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
