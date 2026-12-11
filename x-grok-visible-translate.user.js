@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.1.0
+// @version      1.1.1
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -167,11 +167,25 @@
     return document.cookie.match(/(?:^|; )ct0=([^;]*)/)?.[1] || '';
   }
 
-  async function translate(id, signal) {
+  async function translateFallback(text, signal) {
+    // X gives many replies no native translate control at all, and the Grok
+    // endpoint intermittently rejects requests; a text fallback keeps those
+    // replies translated instead of stranded in the original language.
+    const body = new URLSearchParams({ q: text });
+    const response = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang())}&dt=t`,
+      { method: 'POST', signal, body });
+    if (!response.ok) throw new Error(`Fallback translation HTTP ${response.status}`);
+    const data = await response.json();
+    const translated = (data?.[0] || []).map((segment) => segment?.[0] || '').join('').trim();
+    if (!translated) throw new Error('Fallback translation empty');
+    return translated;
+  }
+
+  async function translate(id, signal, sourceText) {
     const cacheId = `${targetLang()}:${id}`;
     const cached = state.cache.get(cacheId);
     if (cached && cached.at > Date.now() - SETTINGS.cacheTtlMs) return cached.text;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       const headers = {
         authorization: state.headers.authorization || `Bearer ${decodeURIComponent(FALLBACK_BEARER)}`,
         'content-type': 'text/plain;charset=UTF-8', 'x-csrf-token': state.headers['x-csrf-token'] || csrfCookie(),
@@ -185,12 +199,15 @@
         const text = parseTranslation(raw);
         if (text) { state.cache.set(cacheId, { text, at: Date.now() }); saveCache(); return text; }
       }
-      if (response.status === 429) state.cooldownUntil = Math.max(state.cooldownUntil, Date.now() + 5_000 + Math.floor(Math.random() * 2_000));
       // Captured headers go stale (csrf rotation etc.); drop them and retry once with the fallback set.
-      if ([401, 403].includes(response.status)) state.headers = {};
-      if (![401, 403, 429, 500, 502, 503, 504].includes(response.status) || attempt === 2) throw new Error(`X translation HTTP ${response.status}`);
-      await sleep((600 * 2 ** attempt) + Math.floor(Math.random() * 350));
+      if ([401, 403].includes(response.status) && attempt === 0) { state.headers = {}; continue; }
+      break; // any other failure goes straight to the text fallback below
     }
+    if (sourceText) {
+      const text = await translateFallback(sourceText, signal);
+      state.cache.set(cacheId, { text, at: Date.now() }); saveCache(); return text;
+    }
+    throw new Error('X translation failed');
   }
 
   function wrapperFor(node) { return node.parentElement?.querySelector(':scope > .x-grok-translation'); }
@@ -220,7 +237,7 @@
       const job = state.queue.shift();
       if (job.cancelled || !job.nodes.size) { state.jobs.delete(job.id); continue; }
       job.started = true; state.active.set(job.id, job);
-      translate(job.id, job.controller.signal).then((text) => {
+      translate(job.id, job.controller.signal, job.text).then((text) => {
         if (!job.cancelled) for (const node of job.nodes) if (node.isConnected) { render(node, text); node.dataset.xGrokState = 'done'; }
       }).catch((error) => {
         if (job.cancelled || error.name === 'AbortError') return;
@@ -247,7 +264,7 @@
     if (job) {
       job.nodes.add(node); job.stopLoading.set(node, showLoading(node)); return;
     }
-    job = { id, nodes: new Set([node]), controller: new AbortController(), cancelled: false, started: false, stopLoading: new Map([[node, showLoading(node)]]) };
+    job = { id, text: node.textContent || '', nodes: new Set([node]), controller: new AbortController(), cancelled: false, started: false, stopLoading: new Map([[node, showLoading(node)]]) };
     state.jobs.set(id, job); state.queue.push(job); pump();
   }
 
@@ -370,6 +387,7 @@
   }
 
   function start() {
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.1';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
