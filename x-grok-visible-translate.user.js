@@ -429,7 +429,7 @@
     badge.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:99999;background:#111;color:#0f0;font:11px monospace;padding:4px 6px;border-radius:4px;pointer-events:none;opacity:.85';
     document.body.append(badge);
     setInterval(() => { const d = state.debug; const ids = [...new Set([...document.querySelectorAll('article [data-testid]')].map((n) => n.dataset.testid))].join(',');
-      badge.textContent = `xgt1.1.5 art${document.querySelectorAll('article').length} tt${document.querySelectorAll('[data-testid="tweetText"]').length} seen${d.seen} q${d.queued} done${d.done} err${d.error} [${ids.slice(0, 300)}]`; }, 1000);
+      badge.textContent = `xgt1.2.0 art${document.querySelectorAll('article').length} tt${document.querySelectorAll('[data-testid="tweetText"]').length} seen${d.seen} q${d.queued} done${d.done} err${d.error} [${ids.slice(0, 300)}]`; }, 1000);
   document.addEventListener('click', (event) => {
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
