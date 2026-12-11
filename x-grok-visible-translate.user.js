@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.1.1
+// @version      1.1.2
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -13,7 +13,8 @@
 // @description:ko 보이는 게시물만 X 표시 언어로 번역하며, X 기본 번역을 우선 사용합니다.
 // @match        https://x.com/*
 // @match        https://twitter.com/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      translate.googleapis.com
 // @run-at       document-start
 // @license      MIT
 // @homepageURL  https://github.com/llpgf/x-grok-visible-translate
@@ -171,11 +172,24 @@
     // X gives many replies no native translate control at all, and the Grok
     // endpoint intermittently rejects requests; a text fallback keeps those
     // replies translated instead of stranded in the original language.
-    const body = new URLSearchParams({ q: text });
-    const response = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang())}&dt=t`,
-      { method: 'POST', signal, body });
-    if (!response.ok) throw new Error(`Fallback translation HTTP ${response.status}`);
-    const data = await response.json();
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang())}&dt=t`;
+    const body = new URLSearchParams({ q: text }).toString();
+    // Page-context fetch is blocked by X's CSP for this host; the userscript
+    // request API is not.
+    const raw = await new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        GM_xmlhttpRequest({ method: 'POST', url, data: body,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          onload: (res) => (res.status >= 200 && res.status < 300 ? resolve(res.responseText) : reject(new Error(`Fallback translation HTTP ${res.status}`))),
+          onerror: () => reject(new Error('Fallback translation network error')),
+          ontimeout: () => reject(new Error('Fallback translation timeout')), timeout: 15000 });
+      } else {
+        fetch(url, { method: 'POST', signal, body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+          .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`Fallback translation HTTP ${res.status}`))))
+          .then(resolve, reject);
+      }
+    });
+    const data = JSON.parse(raw);
     const translated = (data?.[0] || []).map((segment) => segment?.[0] || '').join('').trim();
     if (!translated) throw new Error('Fallback translation empty');
     return translated;
@@ -387,7 +401,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.1';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.2';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
