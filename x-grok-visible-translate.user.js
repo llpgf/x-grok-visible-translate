@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.1.5
+// @version      1.2.0
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -388,9 +388,17 @@
     check(node);
   }
 
+  const TEXT_SELECTOR = '[data-testid="tweetText"], article div[lang]';
   function scan(root) {
-    if (root instanceof Element && root.matches?.('[data-testid="tweetText"]')) observe(root);
-    root.querySelectorAll?.('[data-testid="tweetText"]').forEach((node) => { state.debug.seen++; observe(node); });
+    const found = new Set();
+    if (root instanceof Element && root.matches?.(TEXT_SELECTOR)) found.add(root);
+    root.querySelectorAll?.(TEXT_SELECTOR).forEach((node) => found.add(node));
+    for (const node of found) {
+      // Keep only the outermost text container per post; skip name/header areas.
+      if ([...found].some((other) => other !== node && other.contains(node))) continue;
+      if (!node.closest('article') || node.closest('[data-testid="User-Name"]')) continue;
+      state.debug.seen++; observe(node);
+    }
   }
 
   function queueScan(root) {
@@ -405,7 +413,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.5';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.0';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
@@ -426,7 +434,7 @@
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
       if (!article) return;
-      setTimeout(() => article.querySelectorAll('[data-testid="tweetText"]').forEach((node) => {
+      setTimeout(() => article.querySelectorAll(TEXT_SELECTOR).forEach((node) => {
         resetNode(node); state.signatures.delete(node); check(node);
       }), 300);
     });
