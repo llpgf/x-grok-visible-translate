@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.2.3
+// @version      1.2.4
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -430,7 +430,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.3';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.4';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
@@ -442,6 +442,11 @@
     })).observe(document.body, { childList: true, subtree: true, characterData: true });
     // Safety net for SPA route changes and missed mutations (detail-view replies).
     setInterval(() => { if (document.visibilityState === 'visible') scan(document); }, 3_000);
+    const badge = document.createElement('div');
+    badge.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:99999;background:#111;color:#0f0;font:11px monospace;padding:4px 6px;border-radius:4px;pointer-events:none;opacity:.85';
+    document.body.append(badge);
+    setInterval(() => { const d = state.debug;
+      badge.textContent = `xgt1.2.4 seen${d.seen} q${d.queued} done${d.done} err${d.error} nat${document.querySelectorAll('[data-x-grok-native]').length} tog${document.querySelectorAll('[data-x-grok-toggle]').length}`; }, 1000);
   document.addEventListener('click', (event) => {
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
