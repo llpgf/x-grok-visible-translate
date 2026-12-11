@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.1.2
+// @version      1.1.3
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -40,6 +40,7 @@
   const state = {
     headers: {}, queue: [], active: new Map(), jobs: new Map(), cache: new Map(), observed: new WeakSet(),
     versions: new WeakMap(), signatures: new WeakMap(), retries: new WeakMap(), scanQueued: false, scanRoots: new Set(), cooldownUntil: 0,
+    debug: { seen: 0, queued: 0, done: 0, error: 0, noId: 0, skipNative: 0, skipLang: 0, last: '' },
   };
 
   const idle = window.requestIdleCallback ? (fn) => window.requestIdleCallback(fn, { timeout: 500 }) : (fn) => setTimeout(fn, 200);
@@ -144,10 +145,11 @@
   function shouldTranslate(node) {
     const article = node.closest('article');
     const text = meaningfulText(node.textContent || '');
-    if (!article || node.dataset.xGrokState || hasNativeTranslation(article) || text.length < SETTINGS.minChars) return false;
+    if (!article || node.dataset.xGrokState || text.length < SETTINGS.minChars) return false;
+    if (hasNativeTranslation(article)) { state.debug.skipNative++; return false; }
     const targetBase = targetLang().split('-')[0];
     const language = (node.lang || '').toLowerCase();
-    if (language === targetBase || language.startsWith(`${targetBase}-`)) return false;
+    if (language === targetBase || language.startsWith(`${targetBase}-`)) { state.debug.skipLang++; return false; }
     // X sometimes omits lang; skip clearly Chinese text without guessing Japanese/Korean as Chinese.
     const han = (text.match(/\p{Script=Han}/gu) || []).length;
     return !(targetBase === 'zh' && han / Math.max(text.length, 1) > 0.7);
@@ -252,9 +254,10 @@
       if (job.cancelled || !job.nodes.size) { state.jobs.delete(job.id); continue; }
       job.started = true; state.active.set(job.id, job);
       translate(job.id, job.controller.signal, job.text).then((text) => {
-        if (!job.cancelled) for (const node of job.nodes) if (node.isConnected) { render(node, text); node.dataset.xGrokState = 'done'; }
+        if (!job.cancelled) for (const node of job.nodes) if (node.isConnected) { render(node, text); node.dataset.xGrokState = 'done'; state.debug.done++; }
       }).catch((error) => {
         if (job.cancelled || error.name === 'AbortError') return;
+        state.debug.error++; state.debug.last = String(error.message || error).slice(0, 80);
         for (const node of job.nodes) {
           if (!node.isConnected) continue;
           node.dataset.xGrokState = 'error';
@@ -272,7 +275,8 @@
   function enqueue(node) {
     if (!shouldTranslate(node)) return;
     const id = tweetIdFor(node);
-    if (!id) return;
+    if (!id) { state.debug.noId++; return; }
+    state.debug.queued++;
     node.dataset.xGrokState = 'pending';
     let job = state.jobs.get(id);
     if (job) {
@@ -386,7 +390,7 @@
 
   function scan(root) {
     if (root instanceof Element && root.matches?.('[data-testid="tweetText"]')) observe(root);
-    root.querySelectorAll?.('[data-testid="tweetText"]').forEach(observe);
+    root.querySelectorAll?.('[data-testid="tweetText"]').forEach((node) => { state.debug.seen++; observe(node); });
   }
 
   function queueScan(root) {
@@ -401,7 +405,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.2';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.1.3';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
@@ -413,6 +417,10 @@
     })).observe(document.body, { childList: true, subtree: true, characterData: true });
     // Safety net for SPA route changes and missed mutations (detail-view replies).
     setInterval(() => { if (document.visibilityState === 'visible') scan(document); }, 3_000);
+    const badge = document.createElement('div');
+    badge.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:99999;background:#111;color:#0f0;font:11px monospace;padding:4px 6px;border-radius:4px;pointer-events:none;opacity:.85';
+    document.body.append(badge);
+    setInterval(() => { const d = state.debug; badge.textContent = `xgt1.1.3 seen${d.seen} q${d.queued} done${d.done} err${d.error} noId${d.noId} nat${d.skipNative} lang${d.skipLang} ${d.last}`; }, 1000);
   document.addEventListener('click', (event) => {
     const more = event.target instanceof Element && event.target.closest('[data-testid="tweet-text-show-more-link"]');
       const article = more?.closest('article');
