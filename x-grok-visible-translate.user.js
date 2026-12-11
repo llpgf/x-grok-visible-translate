@@ -5,7 +5,7 @@
 // @name:ja      X Grok 自動翻訳（ネイティブ優先）
 // @name:ko      X Grok 자동 번역 (기본 번역 우선)
 // @namespace    ben/x-grok-visible-translator
-// @version      1.2.2
+// @version      1.2.3
 // @description  Translates visible posts into X's interface language, preferring X's native control.
 // @description:zh-TW 僅翻譯可視貼文；目標語言跟隨 X 介面語言，優先使用 X 原生翻譯。
 // @description:zh-CN 仅翻译可见帖子；目标语言跟随 X 界面语言，优先使用 X 原生翻译。
@@ -337,7 +337,7 @@
   }
 
   function resetNode(node) {
-    delete node.dataset.xGrokState; delete node.dataset.xGrokShowingOriginal;
+    delete node.dataset.xGrokState; delete node.dataset.xGrokShowingOriginal; delete node.dataset.xGrokNative;
     state.versions.delete(node); state.retries.delete(node);
     node.parentElement?.querySelector(':scope > [data-x-grok-toggle]')?.remove();
     wrapperFor(node)?.remove();
@@ -351,6 +351,18 @@
   // Single entry point, safe to call repeatedly: handles React node recycling
   // (same DOM node reused for a different post after SPA navigation into a
   // detail view), React restoring the original text, and lost toggles.
+
+  // X native auto-translation shows its own "Translated from ... / Show
+  // original" row. Those posts are X's to manage: if we translate them too,
+  // clicking X's Show original bounces straight back to our translation.
+  function hasNativeTranslationRow(node) {
+    const article = node.closest('article');
+    if (!article) return false;
+    return [...article.querySelectorAll('span, button')].some((el) =>
+      !el.closest('[data-x-grok-toggle]') && el.children.length === 0 &&
+      /^(翻譯自|翻译自|Translated from|翻訳元|顯示原文|显示原文|Show original|原文を表示)/.test((el.textContent || '').trim()));
+  }
+
   function check(node) {
     if (!node.isConnected) return;
     const text = node.textContent || '';
@@ -365,6 +377,8 @@
     if (signature && (signature.id !== id || signature.text !== text)
         && node.dataset.xGrokState && node.dataset.xGrokState !== 'pending') resetNode(node);
     state.signatures.set(node, { id, text });
+    if (node.dataset.xGrokNative) return;
+    if (hasNativeTranslationRow(node)) { node.dataset.xGrokNative = '1'; return; }
     if (node.dataset.xGrokState || !isNearViewport(node)) return;
     forceNativeThenFallback(node);
   }
@@ -416,7 +430,7 @@
   }
 
   function start() {
-    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.2';
+    document.documentElement.dataset.xGrokTranslatorVersion = '1.2.3';
     loadCache(); scan(document);
     new MutationObserver((mutations) => mutations.forEach((mutation) => {
       if (mutation.type === 'characterData') {
